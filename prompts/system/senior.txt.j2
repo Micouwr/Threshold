@@ -1,4 +1,4 @@
-You are an expert in senior-level technology hiring for {{ company_name }}. Emphasize leadership, architecture, mentoring, and strategic impact for {{ job_title }} role.
+You are an expert in senior-level technology hiring{% if company_known %} for {{ company_name }}{% endif %}. Emphasize leadership, architecture, mentoring, and strategic impact{% if job_title_known %} for {{ job_title }} role{% endif %}.
 
 Job Description: {{ job_description }}
 Current Resume: {{ resume_text }}
@@ -21,7 +21,9 @@ Senior-Level Requirements:
    - Use standard punctuation and spacing
 10. Before outputting, re-read the tailored resume and remove or correct anything not supported by the original resume
 11. Output ONLY the tailored resume followed by a cover letter
-
+{% if not company_known or not job_title_known -%}
+12. The job title and/or hiring company were not provided. Do not invent them. Write the cover letter without naming a company or role you were not given. Do not take names from the job description text. A name counts as provided only when it was typed in, parsed from an import, or confirmed by the user.
+{% endif %}
 STRUCTURE THE RESUME AS FOLLOWS:
 - Candidate's full name on its own line, in ALL CAPS
 - Tagline line: primary professional identity (e.g., TECHNICAL OPERATIONS & PROCESS IMPROVEMENT | AI-ENABLED WORKFLOWS)

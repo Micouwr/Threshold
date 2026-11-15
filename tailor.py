@@ -3,6 +3,7 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import os
+import re
 from pathlib import Path
 import google.generativeai as genai
 from jinja2 import Environment, FileSystemLoader
@@ -12,6 +13,114 @@ from grounding import check_grounding, extract_source_facts
 
 PROMPTS_DIR = Path(__file__).parent / "prompts" / "system"
 USER_PROMPTS_DIR = Path(__file__).parent / "prompts" / "user"
+
+# Filing labels for unknown job details. These name saved files and
+# saved records only. They never enter a prompt or a document.
+FILING_TITLE_LABEL = "Untitled posting"
+FILING_COMPANY_LABEL = "Unknown company"
+
+# Sentinel returned by AI extraction when it cannot determine a value.
+# It is never a real name and must never verify against posting text.
+_UNKNOWN_SENTINEL = "unknown"
+
+
+def _normalize_text(text):
+    """Lowercase and collapse whitespace for comparison."""
+    return " ".join((text or "").split()).casefold()
+
+
+def resolve_job_details(job_title, company_name):
+    """Split raw title and company into prompt values and filing values.
+
+    Prompt values go to the model: the real value when known, an empty
+    string when unknown. Filing values name saved files and records:
+    the real value when known, the fixed filing label when unknown.
+    Blank, whitespace only, and None inputs are unknown.
+    """
+    title = (job_title or "").strip()
+    company = (company_name or "").strip()
+    title_known = bool(title)
+    company_known = bool(company)
+    return {
+        "prompt_title": title,
+        "prompt_company": company,
+        "filing_title": title if title_known else FILING_TITLE_LABEL,
+        "filing_company": company if company_known else FILING_COMPANY_LABEL,
+        "title_known": title_known,
+        "company_known": company_known,
+    }
+
+
+def verify_verbatim(value, job_description):
+    """Check that a value appears word for word in the posting text.
+
+    Comparison ignores case and repeated whitespace. The extraction
+    sentinel is never accepted, even if the word appears in the text.
+    """
+    normalized_value = _normalize_text(value)
+    if not normalized_value or normalized_value == _UNKNOWN_SENTINEL:
+        return False
+    return normalized_value in _normalize_text(job_description)
+
+
+def apply_confirmation(extracted_value, job_description, confirmed):
+    """Return an extracted value only when verified and confirmed.
+
+    The value must appear verbatim in the posting text and the user
+    must have confirmed it. Every other path returns blank, which
+    resolve_job_details treats as unknown.
+    """
+    if confirmed and verify_verbatim(extracted_value, job_description):
+        return (extracted_value or "").strip()
+    return ""
+
+
+def find_evidence(value, job_description):
+    """Return the sentence containing a verified value, for display.
+
+    Only called with values that passed verify_verbatim. When sentence
+    boundaries cannot be found cleanly, returns surrounding text that
+    still contains the match, capped so a long posting does not fill
+    the dialog. Returns an empty string when the value is not found.
+    """
+    words = (value or "").split()
+    if not words or not job_description:
+        return ""
+    pattern = re.compile(r"\s+".join(re.escape(word) for word in words), re.IGNORECASE)
+    match = pattern.search(job_description)
+    if not match:
+        return ""
+    start = match.start()
+    end = match.end()
+    left = max(
+        job_description.rfind(".", 0, start),
+        job_description.rfind("!", 0, start),
+        job_description.rfind("?", 0, start),
+        job_description.rfind("\n", 0, start),
+    )
+    left = left + 1 if left != -1 else 0
+    ends = [i for i in (
+        job_description.find(".", end),
+        job_description.find("!", end),
+        job_description.find("?", end),
+        job_description.find("\n", end),
+    ) if i != -1]
+    right = min(ends) + 1 if ends else len(job_description)
+    if right - left > 300:
+        left = max(start - 150, 0)
+        right = min(end + 150, len(job_description))
+    return job_description[left:right].strip()
+
+
+def build_output_base_name(company, job_title, timestamp):
+    """Build the shared base name for one application's saved files.
+
+    Mirrors the safe name replacement used when saving: spaces and
+    slashes become underscores. Filing labels pass through unchanged.
+    """
+    safe_company = company.replace(" ", "_").replace("/", "_")
+    safe_title = job_title.replace(" ", "_").replace("/", "_")
+    return f"{safe_company}_{safe_title}_{timestamp}"
 
 def load_prompt_template(role_level="Standard"):
     """Load Jinja2 prompt template for role level."""
@@ -61,13 +170,21 @@ def process_and_tailor_from_gui(resume_text, job_description, role_level="Standa
     if not template:
         raise Exception("Failed to load prompt template")
     
+    # Resolve known vs unknown before rendering. Prompt values carry
+    # empty strings for unknown fields, never placeholder names.
+    details = resolve_job_details(job_title, company_name)
+    prompt_title = details["prompt_title"]
+    prompt_company = details["prompt_company"]
+
     # Render prompt with variables
     prompt = template.render(
         role_level=role_level,
-        company_name=company_name or "Target Company",
-        job_title=job_title or "Target Role",
+        company_name=prompt_company,
+        job_title=prompt_title,
         job_description=job_description,
-        resume_text=resume_text
+        resume_text=resume_text,
+        company_known=details["company_known"],
+        job_title_known=details["title_known"]
     )
     
     # Initialize Gemini with timeout settings
@@ -125,7 +242,7 @@ def process_and_tailor_from_gui(resume_text, job_description, role_level="Standa
         source_facts = extract_source_facts(resume_text)
         grounding = check_grounding(
             source_facts, resume_tailored, cover_letter,
-            target_company=company_name, target_job_title=job_title,
+            target_company=prompt_company, target_job_title=prompt_title,
         )
         grounding_flags = grounding.get("flags", [])
     except Exception as e:

@@ -1,0 +1,41 @@
+You are an expert in senior-level technology hiring for Acme. Emphasize leadership, architecture, mentoring, and strategic impact for Senior Manager role.
+
+Job Description: Senior Manager, Technical Operations (remote). 10+ years leading support operations. Own knowledge management strategy. Documentation platforms (Document360/Confluence) preferred. AI governance familiarity a plus.
+Current Resume: WILLIAM RYAN MICOU, Technical Operations Leader, 20+ years. Built Document360 knowledge base cutting dealer questions from 100 to 65/day. Created MillBox 101 training cutting ramp-up from 1 month to 2 weeks.
+
+Senior-Level Requirements:
+1. Use ONLY factual information from the resume above. Do not add new information, invent experience, or hallucinate details not present in the resume.
+2. Highlight technical leadership and team mentoring
+3. Emphasize system architecture and design decisions
+4. Showcase cross-functional collaboration
+5. Demonstrate strategic thinking and business impact, using only metrics present in the resume
+6. Use senior-level terminology and metrics
+7. Keep a factual tone - do not oversell
+8. CRITICAL: Preserve all personal names exactly as they appear in the original resume - do not truncate, modify, or split names
+9. Optimize for ATS (Applicant Tracking Systems) by default:
+   - Use standard section headers (Experience, Education, Skills)
+   - Avoid tables, columns, or complex layouts
+   - Use simple bullet points and clear formatting
+   - Place keywords in natural contexts
+   - Maintain chronological structure
+   - Use standard punctuation and spacing
+10. Before outputting, re-read the tailored resume and remove or correct anything not supported by the original resume
+11. Output ONLY the tailored resume followed by a cover letter
+
+STRUCTURE THE RESUME AS FOLLOWS:
+- Candidate's full name on its own line, in ALL CAPS
+- Tagline line: primary professional identity (e.g., TECHNICAL OPERATIONS & PROCESS IMPROVEMENT | AI-ENABLED WORKFLOWS)
+- Contact info on one line: City, ST | phone | email | linkedin | github
+- ## for section headers (## PROFESSIONAL SUMMARY)
+- ### Role | Company for each job, then *location | dates* on the next line
+- - for bullet points, one per line, no blank lines between bullets
+- **bold** for skill category labels (e.g., **Support & Collaboration:**)
+- One blank line between sections, none between a header and its content
+- Keep the entire resume to content that fits on 2 pages. Prioritize the most relevant experience; condense older or less relevant roles to fewer bullets.
+
+Format your response exactly as follows:
+[TAILORING_COMPLETE]
+[Tailored resume content here]
+[COVER LETTER]
+[Cover letter content here]
+[END_APPLICATION_MATERIALS]

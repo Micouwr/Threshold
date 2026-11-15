@@ -23,7 +23,7 @@ sys.path.insert(0, str(project_root / "utils"))
 
 from config.settings import OUTPUT_PATH, MIN_MATCH_THRESHOLD
 from database import DatabaseManager
-from tailor import process_and_tailor_from_gui
+from tailor import apply_confirmation, build_output_base_name, find_evidence, process_and_tailor_from_gui, resolve_job_details, verify_verbatim
 from models.resume_model import ResumeModel
 from AI.match_analyzer import analyze_match, extract_job_details
 from grounding import check_grounding, extract_source_facts
@@ -1648,33 +1648,46 @@ GAPS:
         job_title = self.job_title_entry.get().strip()
         company = self.company_entry.get().strip()
         
-        # If job title or company are missing, try to extract them using AI
-        if not job_title or not company:
+        # If job title or company are missing, try to extract them using AI.
+        # Extracted values are not trusted silently. Each must appear
+        # verbatim in the posting and be confirmed by the user.
+        title_was_blank = not job_title
+        company_was_blank = not company
+        candidates = {}
+        if title_was_blank or company_was_blank:
             self._log_message("Attempting to auto-extract job title and company...", "info")
             try:
                 extracted_details = extract_job_details(job_description)
-                if not job_title and extracted_details.get('job_title') and extracted_details['job_title'] != 'Unknown':
-                    job_title = extracted_details['job_title']
-                    self.job_title_entry.delete(0, tk.END)
-                    self.job_title_entry.insert(0, job_title)
-                    self._log_message(f"Auto-extracted job title: {job_title}", "info")
-                
-                if not company and extracted_details.get('company_name') and extracted_details['company_name'] != 'Unknown':
-                    company = extracted_details['company_name']
-                    self.company_entry.delete(0, tk.END)
-                    self.company_entry.insert(0, company)
-                    self._log_message(f"Auto-extracted company: {company}", "info")
             except Exception as e:
                 self._log_message(f"Failed to auto-extract job details: {e}", "warning")
-        
-        # Validate that we now have both job title and company
-        if not job_title:
-            messagebox.showerror("Missing Job Title", "Please enter a job title for file naming.")
-            return
-        
-        if not company:
-            messagebox.showerror("Missing Company", "Please enter a company name for file naming.")
-            return
+                extracted_details = {}
+            if title_was_blank and extracted_details.get('job_title') and extracted_details['job_title'] != 'Unknown':
+                if verify_verbatim(extracted_details['job_title'], job_description):
+                    candidates['job_title'] = extracted_details['job_title']
+                else:
+                    self._log_message("Extracted job title not found word for word in the posting, discarding it.", "warning")
+            if company_was_blank and extracted_details.get('company_name') and extracted_details['company_name'] != 'Unknown':
+                if verify_verbatim(extracted_details['company_name'], job_description):
+                    candidates['company'] = extracted_details['company_name']
+                else:
+                    self._log_message("Extracted company not found word for word in the posting, discarding it.", "warning")
+        if candidates:
+            confirmed = self._show_extraction_confirm(candidates, job_description)
+            if confirmed is None:
+                self._log_message("Tailoring cancelled at name confirmation.", "info")
+                return
+            if 'job_title' in candidates:
+                job_title = apply_confirmation(candidates['job_title'], job_description, confirmed.get('job_title', False))
+                if job_title:
+                    self.job_title_entry.delete(0, tk.END)
+                    self.job_title_entry.insert(0, job_title)
+                    self._log_message(f"Confirmed job title: {job_title}", "info")
+            if 'company' in candidates:
+                company = apply_confirmation(candidates['company'], job_description, confirmed.get('company', False))
+                if company:
+                    self.company_entry.delete(0, tk.END)
+                    self.company_entry.insert(0, company)
+                    self._log_message(f"Confirmed company: {company}", "info")
         
         # Load resume
         resume_text = self._load_selected_resume()
@@ -1706,15 +1719,21 @@ GAPS:
         selected_prompt = self.custom_prompt_var.get()
         custom_prompt = None if selected_prompt == "None (use role template)" else selected_prompt
         
+        # Split prompt values from filing values. Prompt values go to
+        # the model, filing values name the saved files and record.
+        details = resolve_job_details(job_title, company)
+        prompt_title = details["prompt_title"]
+        prompt_company = details["prompt_company"]
+
         # Start tailoring thread with AI engine
         thread = threading.Thread(
             target=self.tailor_application_thread,
-            args=(job_title, company, job_description, self.job_url_entry.get(), resume_text, role_level, custom_prompt)
+            args=(prompt_title, prompt_company, job_description, self.job_url_entry.get(), resume_text, role_level, custom_prompt, details["filing_title"], details["filing_company"])
         )
         thread.daemon = True
         thread.start()
     
-    def tailor_application_thread(self, job_title, company, job_description, job_url, resume_text, role_level, custom_prompt):
+    def tailor_application_thread(self, job_title, company, job_description, job_url, resume_text, role_level, custom_prompt, filing_title, filing_company):
         """Thread function for tailoring process"""
         try:
             # Process and tailor
@@ -1736,6 +1755,8 @@ GAPS:
                 'result': result,
                 'job_title': job_title,
                 'company': company,
+                'filing_title': filing_title,
+                'filing_company': filing_company,
                 'job_description': job_description,
                 'source_resume_text': resume_text
             })
@@ -1762,6 +1783,8 @@ GAPS:
             result = result_data['result']
             job_title = result_data['job_title']
             company = result_data['company']
+            filing_title = result_data['filing_title']
+            filing_company = result_data['filing_company']
             job_description = result_data.get('job_description', '')
             
             # Get match score if available
@@ -1778,14 +1801,14 @@ GAPS:
                 choice, edited_resume, edited_cover = self._show_grounding_review(result, flags)
                 if choice == "cancel" or choice is None:
                     decision = "cancelled"
-                    self._log_grounding_run(job_title, company, match_score, flags, decision, None)
+                    self._log_grounding_run(filing_title, filing_company, match_score, flags, decision, None)
                     self.status_label.config(text="Ready", foreground="green")
                     self._log_message("Tailoring cancelled after grounding review", "info")
                     return
                 if choice == "edit":
                     if not edited_resume or not edited_cover:
                         decision = "cancelled"
-                        self._log_grounding_run(job_title, company, match_score, flags, decision, None)
+                        self._log_grounding_run(filing_title, filing_company, match_score, flags, decision, None)
                         self.status_label.config(text="Ready", foreground="green")
                         return
                     result = {"resume_text": edited_resume, "cover_letter": edited_cover, "grounding_flags": flags}
@@ -1800,7 +1823,7 @@ GAPS:
                 decision = "accepted"
                 break
             if flags and decision != "accepted":
-                self._log_grounding_run(job_title, company, match_score, flags, "cancelled", None)
+                self._log_grounding_run(filing_title, filing_company, match_score, flags, "cancelled", None)
                 self.status_label.config(text="Ready", foreground="green")
                 messagebox.showinfo("Grounding review", "Still flagged after several edits. Nothing was saved.")
                 return
@@ -1809,13 +1832,13 @@ GAPS:
             output_paths = self.save_outputs(
                 result['resume_text'],
                 result['cover_letter'],
-                job_title,
-                company,
+                filing_title,
+                filing_company,
                 job_description,
                 match_score,
                 self.match_data  # Pass the full match summary data
             )
-            self._log_grounding_run(job_title, company, match_score, flags, decision, output_paths)
+            self._log_grounding_run(filing_title, filing_company, match_score, flags, decision, output_paths)
             
             # Clear fields
             self.clear_fields()
@@ -1923,6 +1946,60 @@ GAPS:
         if outcome["resume"] is None:
             return None
         return outcome["resume"], outcome["cover"]
+
+    def _show_extraction_confirm(self, candidates, job_description):
+        """Ask the user to confirm extracted names before tailoring.
+
+        Returns a dict of field name to confirmed True/False, or None
+        when the user cancels the run. Nothing is pre-checked.
+        """
+        outcome = {"confirmed": None}
+        dialog = tk.Toplevel(self.master)
+        dialog.title("Confirm extracted names")
+        dialog.geometry("650x400")
+        dialog.transient(self.master)
+        dialog.grab_set()
+
+        ttk.Label(
+            dialog,
+            text="These names were not in the form. Extraction found them in the job description text. Check each one against the sentence shown, then choose what to use. Nothing is used unless you check it.",
+            wraplength=600,
+        ).pack(padx=15, pady=15, anchor=tk.W)
+
+        checks = {}
+        for field, label in (("job_title", "Job title"), ("company", "Company")):
+            if field not in candidates:
+                continue
+            value = candidates[field]
+            var = tk.BooleanVar(value=False)
+            checks[field] = var
+            ttk.Checkbutton(dialog, text=f"{label}: {value}", variable=var).pack(padx=15, pady=5, anchor=tk.W)
+            ttk.Label(
+                dialog,
+                text=f"From the posting: {find_evidence(value, job_description)}",
+                wraplength=600,
+            ).pack(padx=35, pady=(0, 5), anchor=tk.W)
+
+        def choose_use():
+            outcome["confirmed"] = {field: var.get() for field, var in checks.items()}
+            dialog.destroy()
+
+        def choose_unnamed():
+            outcome["confirmed"] = {field: False for field in checks}
+            dialog.destroy()
+
+        def choose_cancel():
+            outcome["confirmed"] = None
+            dialog.destroy()
+
+        buttons = ttk.Frame(dialog)
+        buttons.pack(pady=15)
+        ttk.Button(buttons, text="Tailor with confirmed names", command=choose_use).grid(row=0, column=0, padx=5)
+        ttk.Button(buttons, text="Tailor without naming", command=choose_unnamed).grid(row=0, column=1, padx=5)
+        ttk.Button(buttons, text="Cancel", command=choose_cancel).grid(row=0, column=2, padx=5)
+
+        dialog.wait_window()
+        return outcome["confirmed"]
 
     def _log_grounding_run(self, job_title, company, match_score, flags, decision, output_paths):
         """Append one JSONL record per tailoring run. No resume or job text."""
@@ -2992,11 +3069,9 @@ COVER LETTER
         try:
             # Create timestamp
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            safe_company = company.replace(" ", "_").replace("/", "_")
-            safe_title = job_title.replace(" ", "_").replace("/", "_")
             
             # Create base filename
-            base_name = f"{safe_company}_{safe_title}_{timestamp}"
+            base_name = build_output_base_name(company, job_title, timestamp)
             
             # Ensure output directory exists
             OUTPUT_PATH.mkdir(parents=True, exist_ok=True)
