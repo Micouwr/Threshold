@@ -224,7 +224,7 @@ def process_and_tailor_from_gui(resume_text, job_description, role_level="Standa
     
     model = genai.GenerativeModel(GEMINI_MODEL)
     
-    # Call Gemini API with a fixed low temperature so tailoring is deterministic
+    # Call Gemini API with a fixed low temperature to reduce run-to-run variability in tailoring
     response = model.generate_content(
         prompt,
         generation_config=genai.GenerationConfig(temperature=0.1),
@@ -263,7 +263,7 @@ def process_and_tailor_from_gui(resume_text, job_description, role_level="Standa
     resume_tailored = resume_tailored.replace("[TAILORING_COMPLETE]", "").strip()
     cover_letter = cover_letter.replace("[END_APPLICATION_MATERIALS]", "").strip()
 
-    # Grounding check, code enforced. A flag is a warning, not a block.
+    # Grounding check, run in code on every output. A flag is a warning, not a block.
     # If the check itself fails, return one error flag so the user
     # reviews it instead of saving silently.
     try:

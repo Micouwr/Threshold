@@ -67,7 +67,7 @@ def analyze_match(resume_text: str, job_description: str) -> dict:
     {job_description}
     """
 
-    # Call Gemini API with a fixed low temperature so scoring is deterministic
+    # Call Gemini API with a fixed low temperature to reduce run-to-run variability in scoring
     response = model.generate_content(prompt, generation_config=genai.GenerationConfig(temperature=0.1))
 
     # Parse JSON response (strip markdown if present)
@@ -118,7 +118,7 @@ def extract_job_details(job_description: str) -> dict:
     {job_description}
     """
 
-    # Call Gemini API with a fixed low temperature so extraction is deterministic
+    # Call Gemini API with a fixed low temperature to reduce run-to-run variability in extraction
     try:
         response = model.generate_content(prompt, generation_config=genai.GenerationConfig(temperature=0.1))
 

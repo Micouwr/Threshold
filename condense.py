@@ -98,7 +98,7 @@ def suggest_condense_options(resume_text):
     RESUME:
     {resume_text}
     """
-    # Fixed low temperature so the proposed options are deterministic
+    # Fixed low temperature to reduce run-to-run variability in the proposed options
     response = model.generate_content(prompt, generation_config=genai.GenerationConfig(temperature=0.1))
     result = _parse_json_response(response.text)
     return result.get("options", [])
@@ -124,6 +124,6 @@ def apply_condense_options(resume_text, selected_options):
 
     Return ONLY the revised resume text, no explanations.
     """
-    # Fixed low temperature so the revised resume is deterministic
+    # Fixed low temperature to reduce run-to-run variability in the revised resume
     response = model.generate_content(prompt, generation_config=genai.GenerationConfig(temperature=0.1))
     return response.text.strip()

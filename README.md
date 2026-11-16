@@ -1,6 +1,6 @@
 # Threshold
 
-A governed resume-tailoring system that refuses to produce low-confidence output.
+A governed resume-tailoring system designed to refuse low-confidence output.
 
 [License: Dual MPL-2.0/Commercial]
 
@@ -8,12 +8,12 @@ A governed resume-tailoring system that refuses to produce low-confidence output
 
 ## Why governed?
 
-Threshold is a governed resume-tailoring system designed around AI failure modes. Tailoring only occurs when job compatibility meets a configurable threshold, and all generated content must remain grounded in the source resume.
+Threshold is a governed resume-tailoring system designed around AI failure modes. In the app, tailoring only runs when job compatibility meets a configurable threshold, and generated content is checked against the source resume for potential grounding issues.
 
-Most resume tools say "generate better resumes." Threshold says the system can refuse to generate. Three rules enforce that:
+Most resume tools say "generate better resumes." Threshold says the system can refuse to generate. Three rules govern that:
 
-- **Threshold gate.** Tailoring only runs when the match score meets the configured threshold (default 80%). Below it, tailoring is disabled to prevent poor-quality results. A resume tool that tells you no.
-- **Factual grounding.** The AI is instructed to use only information from the source resume, and the prompt includes a self-check asking it to remove anything not supported by the original before outputting. It does not add experience, invent details, or oversell.
+- **Threshold gate.** In the app, tailoring runs only when the match score meets the configured threshold (default 80%). Below it, the Tailor button stays locked, so a weak fit cannot be tailored by accident. The gate is currently enforced in the app interface; backend enforcement is planned work. A resume tool that tells you no.
+- **Factual grounding.** The AI is instructed to use only information from the source resume, and the prompt includes a self-check asking it to remove anything not supported by the original before outputting. That is an instruction to the model, not a guarantee about the output.
 - **Output constraints.** Tailored resumes follow a fixed structure (standard sections, single column, no tables) and are designed to fit 2 pages.
 
 The AI proposes. Rules and humans dispose.
@@ -22,7 +22,7 @@ The AI proposes. Rules and humans dispose.
 
 ## Features
 
-Grouped by the rule each one enforces:
+Grouped by the rule each one supports:
 
 ### The threshold gate
 - Configurable minimum match threshold (slider 50-95%, default 80%)
@@ -31,9 +31,9 @@ Grouped by the rule each one enforces:
 - When the gate passes, the app tailors the resume and cover letter
 
 ### Factual grounding
-- The AI uses only information from the source resume
-- A self-check in the prompt removes anything not supported by the original before outputting
-- No invented experience, no overselling
+- The AI is instructed to use only information from the source resume
+- A self-check in the prompt asks the model to remove anything not supported by the original before outputting
+- The prompt forbids invented experience and overselling
 
 ### Output constraints
 - Fixed structure: standard sections, single column, no tables
