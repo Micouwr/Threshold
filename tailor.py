@@ -19,6 +19,9 @@ USER_PROMPTS_DIR = Path(__file__).parent / "prompts" / "user"
 FILING_TITLE_LABEL = "Untitled posting"
 FILING_COMPANY_LABEL = "Unknown company"
 
+# Longest folder name the app writes. The timestamp suffix is never cut.
+MAX_FOLDER_NAME_LENGTH = 120
+
 # Sentinel returned by AI extraction when it cannot determine a value.
 # It is never a real name and must never verify against posting text.
 _UNKNOWN_SENTINEL = "unknown"
@@ -112,15 +115,40 @@ def find_evidence(value, job_description):
     return job_description[left:right].strip()
 
 
+def sanitize_path_component(value):
+    """Make one value safe as a file or folder name on Windows.
+
+    Illegal characters and control characters become underscores,
+    spaces become underscores, and trailing dots and spaces are
+    stripped, which Windows forbids at the end of a name.
+    """
+    cleaned = []
+    for char in (value or "").strip():
+        if char in '<>:"/\\|?*' or ord(char) < 32 or char == " ":
+            cleaned.append("_")
+        else:
+            cleaned.append(char)
+    return "".join(cleaned).rstrip(". ")
+
+
 def build_output_base_name(company, job_title, timestamp):
     """Build the shared base name for one application's saved files.
 
-    Mirrors the safe name replacement used when saving: spaces and
-    slashes become underscores. Filing labels pass through unchanged.
+    Both parts are sanitized for use as a file or folder name, and
+    values that sanitize to empty fall back to the filing labels.
+    The name is capped so the timestamp suffix always survives.
     """
-    safe_company = company.replace(" ", "_").replace("/", "_")
-    safe_title = job_title.replace(" ", "_").replace("/", "_")
-    return f"{safe_company}_{safe_title}_{timestamp}"
+    safe_company = sanitize_path_component(company)
+    if not safe_company:
+        safe_company = sanitize_path_component(FILING_COMPANY_LABEL)
+    safe_title = sanitize_path_component(job_title)
+    if not safe_title:
+        safe_title = sanitize_path_component(FILING_TITLE_LABEL)
+    head = f"{safe_company}_{safe_title}"
+    suffix = f"_{timestamp}"
+    if len(head) + len(suffix) > MAX_FOLDER_NAME_LENGTH:
+        head = head[:MAX_FOLDER_NAME_LENGTH - len(suffix)]
+    return f"{head}{suffix}"
 
 def load_prompt_template(role_level="Standard"):
     """Load Jinja2 prompt template for role level."""

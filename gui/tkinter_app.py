@@ -12,6 +12,7 @@ import tempfile
 import threading
 import queue
 import re
+import subprocess
 from pathlib import Path
 from datetime import datetime
 from dotenv import load_dotenv
@@ -22,7 +23,7 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 sys.path.insert(0, str(project_root / "utils"))
 
-from config.settings import OUTPUT_PATH, MIN_MATCH_THRESHOLD
+from config.settings import APPLICATIONS_PATH, OUTPUT_PATH, MIN_MATCH_THRESHOLD
 from database import DatabaseManager
 from tailor import apply_confirmation, build_output_base_name, find_evidence, process_and_tailor_from_gui, resolve_job_details, verify_verbatim
 from models.resume_model import ResumeModel
@@ -2214,6 +2215,7 @@ Available upon request. Portfolio of designed solutions and architectural diagra
         export_row.grid_columnconfigure(3, weight=0)
         export_row.grid_columnconfigure(4, weight=0)
         export_row.grid_columnconfigure(5, weight=0)
+        export_row.grid_columnconfigure(6, weight=0)
         ctk.CTkLabel(export_row, text="Format", font=self._font_body,
                      text_color=BODY_TEXT, anchor="w").grid(row=0, column=0, sticky="w")
         self.export_format_var = tk.StringVar(value="PDF")
@@ -2236,6 +2238,10 @@ Available upon request. Portfolio of designed solutions and architectural diagra
                                                   self._delete_selected_application)
         self.delete_button.grid(row=0, column=5, sticky="e", padx=(8, 0))
         self.delete_button.configure(state="disabled")
+        self.open_folder_button = self._outline_button(export_row, "Open Folder",
+                                                       self._open_selected_app_folder)
+        self.open_folder_button.grid(row=0, column=6, sticky="e", padx=(8, 0))
+        self.open_folder_button.configure(state="disabled")
         ctk.CTkLabel(export_card, text="Export opens a save dialog. Delete removes the selected application record.",
                      font=self._font_small, text_color=MUTED_TEXT, anchor="w").grid(
                          row=2, column=0, sticky="w", padx=16, pady=(8, 14))
@@ -2370,15 +2376,17 @@ Available upon request. Portfolio of designed solutions and architectural diagra
                 self._set_preview_text(self.cover_letter_text,
                                        f"Error loading cover letter: {e}")
 
-            # Enable export and delete buttons
+            # Enable export, delete, and open folder buttons
             self.export_button.configure(state="normal")
             self.delete_button.configure(state="normal")
+            self.open_folder_button.configure(state="normal")
         else:
             self._set_preview_text(self.job_description_text, "")
             self._set_preview_text(self.tailored_resume_text, "")
             self._set_preview_text(self.cover_letter_text, "")
             self.export_button.configure(state="disabled")
             self.delete_button.configure(state="disabled")
+            self.open_folder_button.configure(state="disabled")
         self._refresh_applications_list()
 
     def _set_preview_text(self, box, text):
@@ -2387,6 +2395,18 @@ Available upon request. Portfolio of designed solutions and architectural diagra
         box.delete("1.0", tk.END)
         box.insert("1.0", text)
         box.configure(state="disabled")
+
+    def _selected_app_folder(self):
+        """Folder holding the selected application's documents.
+
+        The resume path decides: new records live in their Applied
+        folder, legacy records in the output folder. No special cases.
+        """
+        selected = getattr(self, 'current_selected_app', None) or {}
+        resume_path = selected.get('resume_path') or ""
+        if not resume_path:
+            return ""
+        return os.path.dirname(os.path.abspath(resume_path))
 
     def _export_documents(self):
         """Export current tailored documents in selected format"""
@@ -2426,6 +2446,7 @@ Available upon request. Portfolio of designed solutions and architectural diagra
             file_path = filedialog.asksaveasfilename(
                 defaultextension=".pdf",
                 filetypes=[("PDF files", "*.pdf"), ("All files", "*.*")],
+                initialdir=self._selected_app_folder(),
                 initialfile=f"{company}_{job_title}_Application.pdf"
             )
 
@@ -2490,6 +2511,7 @@ Available upon request. Portfolio of designed solutions and architectural diagra
             file_path = filedialog.asksaveasfilename(
                 defaultextension=".docx",
                 filetypes=[("Word files", "*.docx"), ("All files", "*.*")],
+                initialdir=self._selected_app_folder(),
                 initialfile=f"{company}_{job_title}_Application.docx"
             )
 
@@ -2518,6 +2540,7 @@ Available upon request. Portfolio of designed solutions and architectural diagra
             file_path = filedialog.asksaveasfilename(
                 defaultextension=".zip",
                 filetypes=[("ZIP files", "*.zip"), ("All files", "*.*")],
+                initialdir=self._selected_app_folder(),
                 initialfile=f"{company}_{job_title}_Application.zip"
             )
             
@@ -2554,6 +2577,7 @@ Available upon request. Portfolio of designed solutions and architectural diagra
             file_path = filedialog.asksaveasfilename(
                 defaultextension=".txt",
                 filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+                initialdir=self._selected_app_folder(),
                 initialfile=f"{company}_{job_title}_ATS_Optimized.txt"
             )
             
@@ -2604,55 +2628,27 @@ COVER LETTER
         except Exception:
             raise  # Re-raise to be caught by parent method
     def _delete_selected_application(self):
-        """Delete the currently selected application and its associated files"""
+        """Delete the selected application record. Files stay on disk."""
         if not hasattr(self, 'current_selected_app'):
             messagebox.showwarning("Delete Error", "Please select an application first.")
             return
-        
-        # Confirm deletion type
-        delete_choice = messagebox.askyesno(
-            "Delete Type", 
-            "Do you want to delete ALL files (including job description)?\n\n"
-            "YES = Delete everything (cannot be undone)\n"
-            "NO = Delete only resume and cover letter (job description preserved)"
-            , icon='question', type='yesno')
-        
-        # If user cancels the dialog, return
-        if delete_choice is None:
+
+        confirm = messagebox.askyesno(
+            "Delete Application",
+            "Delete this application record?\n\n"
+            "The record is removed from the list. The saved files stay "
+            "on disk in the application folder.",
+            icon='question', type='yesno')
+
+        if not confirm:
             return
-        
-        # delete_choice is True for 'yes' (delete all), False for 'no' (delete tailored docs only)
-        delete_all = delete_choice
-        
+
         try:
             app_id = self.current_selected_app['id']
-            resume_path = self.current_selected_app['resume_path']
-            cover_letter_path = self.current_selected_app['cover_letter_path']
-            job_desc_path = self.current_selected_app.get('job_description_path')
-            
-            # Delete files based on user choice
-            if delete_all:
-                # Delete all files including job description
-                files_to_delete = [resume_path, cover_letter_path]
-                if job_desc_path and job_desc_path != 'None' and os.path.exists(job_desc_path):
-                    files_to_delete.append(job_desc_path)
-                delete_message = "All files including job description have been deleted."
-            else:
-                # Delete only tailored resume and cover letter files (preserve job description)
-                files_to_delete = [resume_path, cover_letter_path]
-                delete_message = "Tailored resume and cover letter have been deleted.\n\nThe job description has been preserved for future reference."
-            
-            for file_path in files_to_delete:
-                try:
-                    if os.path.exists(file_path):
-                        os.remove(file_path)
-                        self._log_message(f"Deleted file: {file_path}", "info")
-                except Exception as e:
-                    self._log_message(f"Error deleting file {file_path}: {e}", "error")
-            
-            # Delete from database
+
+            # Delete from database only. Files are never deleted here.
             self.db_manager.delete_application(app_id)
-            
+
             # Clear the current selection and refresh the list
             self.current_selected_app = None
             self._selected_app_id = None
@@ -2661,44 +2657,65 @@ COVER LETTER
             self.cover_letter_text.delete("1.0", tk.END)
             self.export_button.configure(state="disabled")
             self.delete_button.configure(state="disabled")
+            self.open_folder_button.configure(state="disabled")
             self._refresh_applications_list()
-            
-            messagebox.showinfo("Delete Successful", delete_message)
-            if delete_all:
-                self._log_message("All files including job description deleted successfully", "info")
-            else:
-                self._log_message("Tailored resume and cover letter deleted successfully", "info")
-            
+
+            messagebox.showinfo("Delete Successful",
+                                "Application record deleted.\n\n"
+                                "The saved files were left on disk.")
+            self._log_message("Application record deleted; files left on disk", "info")
+
         except Exception as e:
             messagebox.showerror("Delete Error", f"Failed to delete application: {str(e)}")
             self._log_message(f"Delete error: {e}", "error")
+
+    def _open_selected_app_folder(self):
+        """Open the selected application's folder in the file manager."""
+        if not getattr(self, 'current_selected_app', None):
+            messagebox.showwarning("Open Folder", "Please select an application first.")
+            return
+        folder = self._selected_app_folder()
+        if not folder or not os.path.isdir(folder):
+            messagebox.showwarning("Open Folder",
+                                   "That application folder could not be found.")
+            return
+        try:
+            if os.name == "nt":
+                os.startfile(folder)
+            elif sys.platform == "darwin":
+                subprocess.run(["open", folder], check=True)
+            else:
+                subprocess.run(["xdg-open", folder], check=True)
+            self._log_message(f"Opened application folder: {folder}", "info")
+        except Exception as e:
+            messagebox.showerror("Open Folder", f"Could not open the folder: {e}")
+            self._log_message(f"Open folder error: {e}", "error")
     def save_outputs(self, tailored_resume, cover_letter, job_title, company, job_description, match_score=0, match_summary=None):
-        """Save tailored documents to output folder and show user where they are"""
+        """Save tailored documents to an Applied folder and show where they are"""
         try:
             # Create timestamp
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            
-            # Create base filename
-            base_name = build_output_base_name(company, job_title, timestamp)
-            
-            # Ensure output directory exists
-            OUTPUT_PATH.mkdir(parents=True, exist_ok=True)
-            
+
+            # One folder per application under Applied
+            folder_name = build_output_base_name(company, job_title, timestamp)
+            folder = APPLICATIONS_PATH / folder_name
+            folder.mkdir(parents=True, exist_ok=True)
+
             # Save tailored resume
-            resume_path = OUTPUT_PATH / f"{base_name}_resume.txt"
+            resume_path = folder / "resume.txt"
             with open(resume_path, 'w', encoding='utf-8') as f:
                 f.write(tailored_resume)
-            
+
             # Save cover letter
-            cover_letter_path = OUTPUT_PATH / f"{base_name}_cover_letter.txt"
+            cover_letter_path = folder / "cover_letter.txt"
             with open(cover_letter_path, 'w', encoding='utf-8') as f:
                 f.write(cover_letter)
-            
+
             # Save job description
-            job_description_path = OUTPUT_PATH / f"{base_name}_job_description.txt"
+            job_description_path = folder / "job_description.txt"
             with open(job_description_path, 'w', encoding='utf-8') as f:
                 f.write(job_description)
-            
+
             # Add to database
             self.db_manager.add_application(
                 job_title=job_title,
@@ -2710,17 +2727,17 @@ COVER LETTER
                 match_score=match_score,
                 match_summary=json.dumps(match_summary) if match_summary else None
             )
-            
+
             # SHOW USER WHERE FILES ARE SAVED (Fix #2)
             messagebox.showinfo(
                 "Files Saved Successfully",
-                f"Tailored documents saved to:\n\n{OUTPUT_PATH}\n\n"
-                f"Resume: {base_name}_resume.txt\n"
-                f"Cover Letter: {base_name}_cover_letter.txt\n"
-                f"Job Description: {base_name}_job_description.txt"
+                f"Tailored documents saved to:\n\n{folder}\n\n"
+                f"Resume: resume.txt\n"
+                f"Cover Letter: cover_letter.txt\n"
+                f"Job Description: job_description.txt"
             )
-            
-            self._log_message(f"Files saved: {base_name}_*.txt", "info")
+
+            self._log_message(f"Files saved: {folder}", "info")
             return [str(resume_path), str(cover_letter_path), str(job_description_path)]
         except Exception as e:
             self._log_message(f"Error saving files: {e}", "error")

@@ -26,3 +26,4 @@ MIN_MATCH_THRESHOLD = _validated_threshold()  # Default 80%
 # Paths
 DB_PATH = Path("database/applications.db")
 OUTPUT_PATH = Path("output")
+APPLICATIONS_PATH = Path("Applied")
