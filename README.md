@@ -150,7 +150,7 @@ Access the **Settings** tab in the application to configure the match threshold:
 2. **Manual Entry**: Enter a specific percentage value in the text field
 3. **Real-time Feedback**: Current threshold value is displayed dynamically
 4. **Apply Changes**: Click "Apply Changes" to save your custom threshold
-5. **Reset to Default**: Use "Reset to Default (80%)" to restore the recommended setting
+5. **Reset to Default**: Use "Reset to Default (80%)" to restore the default setting
 
 #### Direct Code Modification (Advanced)
 Edit the value in `config/settings.py`:
@@ -164,17 +164,13 @@ The match threshold determines when the "Start Tailoring" button becomes availab
 - **Match Score ≥ Threshold**: Tailoring is enabled
 - **Match Score < Threshold**: Tailoring is disabled to prevent poor-quality results
 
-#### Threshold Strategy Guidelines
-- **70-75%**: Aggressive job applications (lower match tolerance, more opportunities)
-- **80%**: Balanced approach (recommended default for most users)
-- **85-90%**: Conservative applications (higher match requirements, fewer but better-targeted applications)
+#### What 80 Means
+80 is the starting default. It has not been validated: the scoring prompt gives the model no rubric and no score bands, and the only published evaluation scored 95, so the gate has never been tested near 80. Treat 80 as a starting point, not a measured cutoff. Calibration against labeled postings is planned work; see docs/score-calibration.md. Until it is done, no threshold value carries a recommendation.
 
 #### Best Practices
 1. Start with the default 80% threshold
 2. Adjust based on your job application results
-3. Lower thresholds (70-75%) for broader opportunities
-4. Higher thresholds (85-90%) for targeted, high-match applications
-5. Monitor the detailed match analysis to understand score factors
+3. Monitor the detailed match analysis to understand score factors
 
 ### Role Levels
 Choose the appropriate role level for optimal tailoring:
