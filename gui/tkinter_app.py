@@ -29,6 +29,11 @@ from tailor import apply_confirmation, build_output_base_name, find_evidence, pr
 from models.resume_model import ResumeModel
 from AI.match_analyzer import analyze_match, extract_job_details
 from grounding import check_grounding, extract_source_facts
+from resume_formatter import (
+    DEFAULT_STYLE, SIZE_RANGES, SIZE_STEP, STYLE_FONTS,
+    format_resume_file, parse_structured_resume, resolve_style,
+    separate_page_counts, split_bold_runs, style_spacing,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -120,6 +125,45 @@ BEST PRACTICES:
 
 SCORE_DEFINITION_LINE = "Score is the model's read of how closely the resume covers what the posting asks for, 0 to 100. Evidence and gaps are its reasons."
 
+# Size controls in the review style card, in document order: element key,
+# label shown beside the control.
+SIZE_LABELS = (
+    ("name", "Name"),
+    ("tagline", "Tagline"),
+    ("contact", "Contact"),
+    ("section", "Section"),
+    ("job", "Job title"),
+    ("job_meta", "Job dates"),
+    ("body", "Body"),
+)
+
+
+def strip_preview_markers(line):
+    """Strip structure markers from one raw resume line so it can be
+    matched against the formatted preview, where markers are gone:
+    leading ## / ### marks, bullet markers, a wrapping pair of single
+    asterisks (job meta lines), and ** bold markers."""
+    s = line.strip()
+    for prefix in ("### ", "## "):
+        if s.startswith(prefix):
+            s = s[len(prefix):].strip()
+            break
+    if s.startswith("- ") or s.startswith("\u2022 "):
+        s = s[2:].strip()
+    if len(s) > 2 and s.startswith("*") and s.endswith("*") and s.count("*") == 2:
+        s = s[1:-1].strip()
+    return s.replace("**", "").strip()
+
+
+def _size_text(value):
+    """A point size for a control: 22, not 22.0; 10.5 stays 10.5."""
+    return f"{value:g}"
+
+
+def _pages_text(count):
+    """A page count with the right noun: 1 page, 2 pages."""
+    return f"{count} page" if count == 1 else f"{count} pages"
+
 
 class JobAppTkinter:
     def __init__(self, master=None):
@@ -163,6 +207,15 @@ class JobAppTkinter:
         # Review state. Set when a tailoring run finishes, cleared when the
         # review is saved, discarded, or left. No review is resumable.
         self._pending_review = None
+
+        # Working style for the open review. Fresh default on every new
+        # review; edits apply to that application only and save with it.
+        self._review_style = None
+        # Flag identities whose missed highlight was already logged, so a
+        # style tweak does not repeat the same warning on every refresh.
+        self._logged_highlight_misses = set()
+        # Size entry variables for the review style card, rebuilt per render.
+        self._review_size_vars = {}
 
         # Session gate history. Nothing persists this yet; the decision log
         # is roadmap item 10 and is not built. Counts reset on close.
@@ -670,7 +723,6 @@ Available upon request. Portfolio of designed solutions and architectural diagra
         guessed one.
         """
         try:
-            from resume_formatter import format_resume_file
             handle, tmp_path = tempfile.mkstemp(suffix=".pdf")
             os.close(handle)
             try:
@@ -1544,6 +1596,8 @@ Available upon request. Portfolio of designed solutions and architectural diagra
                 "match_score": match_score,
                 "match_snapshot": dict(self.match_data) if self.match_data else None,
             }
+            self._review_style = resolve_style(None)
+            self._logged_highlight_misses = set()
         except Exception as e:
             messagebox.showerror("Save Error", f"Error preparing review: {e}")
             self._log_message(f"Review error: {e}", "error")
@@ -1668,6 +1722,12 @@ Available upon request. Portfolio of designed solutions and architectural diagra
         self._review_distance_label = ctk.CTkLabel(head, text="", font=self._font_small,
                                                    text_color=MUTED_TEXT, anchor="w")
         self._review_distance_label.grid(row=3, column=0, sticky="w", pady=(2, 0))
+        self._review_count_resume = ctk.CTkLabel(head, text="", font=self._font_small,
+                                                 text_color=MUTED_TEXT, anchor="w")
+        self._review_count_resume.grid(row=4, column=0, sticky="w", pady=(2, 0))
+        self._review_count_cover = ctk.CTkLabel(head, text="", font=self._font_small,
+                                                text_color=MUTED_TEXT, anchor="w")
+        self._review_count_cover.grid(row=5, column=0, sticky="w", pady=(2, 0))
 
         self._review_middle = ctk.CTkScrollableFrame(right_card, fg_color=CARD_BG,
                                                      corner_radius=0, border_width=0)
@@ -1692,7 +1752,6 @@ Available upon request. Portfolio of designed solutions and architectural diagra
         pending = self._pending_review
         if pending is None:
             return
-        result = pending["result"]
         flags = pending["flags"]
         score = pending["match_score"]
         snapshot = pending["match_snapshot"] or {}
@@ -1718,14 +1777,9 @@ Available upon request. Portfolio of designed solutions and architectural diagra
             self._review_grounding_value.configure(text="0 flags, clean",
                                                    text_color=GREEN_TEXT)
 
-        self._fill_review_box(self._review_resume_box, result.get("resume_text", ""))
-        self._fill_review_box(self._review_cover_box, result.get("cover_letter", ""))
         self._fill_review_box(self._review_jd_box, pending["job_description"])
         self._fill_review_box(self._review_source_box, pending["source_resume_text"])
-        self._highlight_flags(self._review_resume_box, result.get("resume_text", ""),
-                              [f for f in flags if f.get("where") == "resume"])
-        self._highlight_flags(self._review_cover_box, result.get("cover_letter", ""),
-                              [f for f in flags if f.get("where") == "cover_letter"])
+        self._refresh_review_preview()
         self._review_tabs.set("Tailored documents")
 
         self._review_score_label.configure(text=f"{score} / 100")
@@ -1746,6 +1800,7 @@ Available upon request. Portfolio of designed solutions and architectural diagra
         for child in self._review_middle.winfo_children():
             child.destroy()
         row = 0
+        row = self._build_review_style_card(row)
         if not pending["prompt_title"] or not pending["prompt_company"]:
             unknowns = []
             if not pending["prompt_title"]:
@@ -1860,6 +1915,336 @@ Available upon request. Portfolio of designed solutions and architectural diagra
             self._style_review_button(self._review_button_3, "Discard, save nothing",
                                       "gray", self._review_abandon)
 
+    def _build_review_style_card(self, row):
+        """Style knobs for the open review: font, seven independent
+        sizes, header alignment, spacing, and a sizes reset. Choices
+        apply to this application only and save with the record."""
+        style = self._review_style or resolve_style(None)
+        card = ctk.CTkFrame(self._review_middle, fg_color=PAGE_BG, corner_radius=10,
+                            border_width=1, border_color=CARD_BORDER)
+        card.grid(row=row, column=0, sticky="ew", padx=8, pady=(4, 0))
+        card.grid_columnconfigure(0, weight=1)
+        self._section_label(card, "STYLE").pack(anchor="w", padx=10, pady=(8, 0))
+        ctk.CTkLabel(card, text="Look only. The saved text never changes.",
+                     font=self._font_small, text_color=MUTED_TEXT, anchor="w",
+                     wraplength=280, justify="left").pack(anchor="w", padx=10, pady=(2, 0))
+
+        font_row = ctk.CTkFrame(card, fg_color=PAGE_BG, corner_radius=0)
+        font_row.pack(anchor="w", padx=10, pady=(8, 0), fill="x")
+        ctk.CTkLabel(font_row, text="Font", font=self._font_body,
+                     text_color=BODY_TEXT, anchor="w", width=80).pack(side="left")
+        font_menu = ctk.CTkOptionMenu(
+            font_row, values=list(STYLE_FONTS), command=self._on_review_font_change,
+            fg_color=CARD_BG, button_color=CARD_BG, button_hover_color=PAGE_BG,
+            text_color=INK, dropdown_fg_color=CARD_BG, dropdown_text_color=INK,
+            corner_radius=8, height=30, font=self._font_body, width=130)
+        font_menu.pack(side="left", padx=(4, 0))
+        font_menu.set(style["font"])
+
+        self._review_size_vars = {}
+        for element, label in SIZE_LABELS:
+            size_row = ctk.CTkFrame(card, fg_color=PAGE_BG, corner_radius=0)
+            size_row.pack(anchor="w", padx=10, pady=(4, 0), fill="x")
+            ctk.CTkLabel(size_row, text=label, font=self._font_body,
+                         text_color=BODY_TEXT, anchor="w", width=80).pack(side="left")
+            minus = ctk.CTkButton(size_row, text="-", width=28, height=28,
+                                  font=self._font_body, fg_color=CARD_BG,
+                                  hover_color=PAGE_BG, text_color=INK,
+                                  border_width=1, border_color=ENTRY_BORDER,
+                                  command=lambda e=element: self._on_review_size_step(e, -SIZE_STEP))
+            minus.pack(side="left", padx=(4, 0))
+            var = tk.StringVar(value=_size_text(style["sizes"][element]))
+            self._review_size_vars[element] = var
+            entry = ctk.CTkEntry(size_row, textvariable=var, width=52, height=28,
+                                 font=self._font_body, fg_color=CARD_BG,
+                                 border_color=ENTRY_BORDER, justify="center")
+            entry.pack(side="left", padx=(4, 0))
+            entry.bind("<Return>", lambda event, e=element, v=var: self._on_review_size_commit(e, v))
+            entry.bind("<FocusOut>", lambda event, e=element, v=var: self._on_review_size_commit(e, v))
+            plus = ctk.CTkButton(size_row, text="+", width=28, height=28,
+                                 font=self._font_body, fg_color=CARD_BG,
+                                 hover_color=PAGE_BG, text_color=INK,
+                                 border_width=1, border_color=ENTRY_BORDER,
+                                 command=lambda e=element: self._on_review_size_step(e, SIZE_STEP))
+            plus.pack(side="left", padx=(4, 0))
+
+        align_row = ctk.CTkFrame(card, fg_color=PAGE_BG, corner_radius=0)
+        align_row.pack(anchor="w", padx=10, pady=(8, 0), fill="x")
+        ctk.CTkLabel(align_row, text="Header", font=self._font_body,
+                     text_color=BODY_TEXT, anchor="w", width=80).pack(side="left")
+        align_seg = ctk.CTkSegmentedButton(
+            align_row, values=["Centered", "Left"],
+            command=self._on_review_align_change,
+            fg_color=CARD_BG, selected_color=ROW_SELECTED_BG,
+            selected_hover_color=ROW_SELECTED_BG, unselected_color=CARD_BG,
+            unselected_hover_color=PAGE_BG, text_color=INK, font=self._font_body,
+            height=30)
+        align_seg.pack(side="left", padx=(4, 0))
+        align_seg.set("Centered" if style["name_align"] == "center" else "Left")
+
+        spacing_row = ctk.CTkFrame(card, fg_color=PAGE_BG, corner_radius=0)
+        spacing_row.pack(anchor="w", padx=10, pady=(4, 0), fill="x")
+        ctk.CTkLabel(spacing_row, text="Spacing", font=self._font_body,
+                     text_color=BODY_TEXT, anchor="w", width=80).pack(side="left")
+        spacing_seg = ctk.CTkSegmentedButton(
+            spacing_row, values=["Standard", "Compact"],
+            command=self._on_review_spacing_change,
+            fg_color=CARD_BG, selected_color=ROW_SELECTED_BG,
+            selected_hover_color=ROW_SELECTED_BG, unselected_color=CARD_BG,
+            unselected_hover_color=PAGE_BG, text_color=INK, font=self._font_body,
+            height=30)
+        spacing_seg.pack(side="left", padx=(4, 0))
+        spacing_seg.set("Standard" if style["spacing"] == "standard" else "Compact")
+
+        self._outline_button(card, "Reset sizes", self._on_review_reset_sizes).pack(
+            anchor="w", padx=10, pady=(8, 10))
+        return row + 1
+
+    def _on_review_font_change(self, value):
+        """Font knob: re-render the preview with the new family."""
+        if self._review_style is None:
+            return
+        self._review_style["font"] = value
+        self._refresh_review_preview()
+
+    def _on_review_size_step(self, element, delta):
+        """Step one size by 0.5 points, clamped to its range. Only that
+        element moves; the rest of the style is untouched."""
+        if self._review_style is None:
+            return
+        low, high = SIZE_RANGES[element]
+        current = self._review_style["sizes"][element]
+        stepped = round((current + delta) * 2) / 2
+        new_value = min(high, max(low, stepped))
+        self._review_style["sizes"][element] = new_value
+        var = self._review_size_vars.get(element)
+        if var is not None:
+            var.set(_size_text(new_value))
+        self._refresh_review_preview()
+
+    def _on_review_size_commit(self, element, var):
+        """A typed size: parse, snap to 0.5, clamp to range. An
+        unparseable entry reverts to the current value."""
+        if self._review_style is None:
+            return
+        low, high = SIZE_RANGES[element]
+        try:
+            typed = float(var.get().strip())
+        except (TypeError, ValueError):
+            var.set(_size_text(self._review_style["sizes"][element]))
+            return
+        snapped = round(typed * 2) / 2
+        new_value = min(high, max(low, snapped))
+        self._review_style["sizes"][element] = new_value
+        var.set(_size_text(new_value))
+        self._refresh_review_preview()
+
+    def _on_review_align_change(self, value):
+        """Header alignment knob: the header block moves as one unit."""
+        if self._review_style is None:
+            return
+        self._review_style["name_align"] = "center" if value == "Centered" else "left"
+        self._refresh_review_preview()
+
+    def _on_review_spacing_change(self, value):
+        """Spacing knob: standard or compact, preview re-renders."""
+        if self._review_style is None:
+            return
+        self._review_style["spacing"] = "standard" if value == "Standard" else "compact"
+        self._refresh_review_preview()
+
+    def _on_review_reset_sizes(self):
+        """Restore all seven sizes to the measured values in one tap.
+        Font, alignment, and spacing are untouched."""
+        if self._review_style is None:
+            return
+        self._review_style["sizes"] = dict(DEFAULT_STYLE["sizes"])
+        for element, var in self._review_size_vars.items():
+            var.set(_size_text(self._review_style["sizes"][element]))
+        self._refresh_review_preview()
+
+    def _refresh_review_preview(self):
+        """Re-render the formatted previews, highlights, and counts from
+        the pending result and the current review style. Does not
+        rebuild the style controls, so knobs keep working while
+        adjusting."""
+        pending = self._pending_review
+        if pending is None:
+            return
+        if self._review_style is None:
+            self._review_style = resolve_style(None)
+        result = pending["result"]
+        style = self._review_style
+        self._render_formatted_resume(self._review_resume_box,
+                                      result.get("resume_text", ""), style)
+        self._render_formatted_cover(self._review_cover_box,
+                                     result.get("cover_letter", ""), style)
+        flags = pending["flags"]
+        self._highlight_flags(self._review_resume_box,
+                              [f for f in flags if f.get("where") == "resume"])
+        self._highlight_flags(self._review_cover_box,
+                              [f for f in flags if f.get("where") == "cover_letter"])
+        self._update_review_counts()
+
+    def _update_review_counts(self):
+        """Separate PDF page counts below the score bar. Over-limit
+        lines warn in plain words; counts never block saving."""
+        pending = self._pending_review
+        if pending is None:
+            self._review_count_resume.configure(text="")
+            self._review_count_cover.configure(text="")
+            return
+        result = pending["result"]
+        try:
+            resume_pages, cover_pages = separate_page_counts(
+                result.get("resume_text", ""), result.get("cover_letter", ""),
+                self._review_style)
+        except Exception as e:
+            self._review_count_resume.configure(text="Page counts unavailable.",
+                                                text_color=MUTED_TEXT)
+            self._review_count_cover.configure(text="")
+            self._log_message(f"Page counts unavailable: {e}", "warning")
+            return
+        if resume_pages > 2:
+            self._review_count_resume.configure(
+                text=f"Resume is {_pages_text(resume_pages)}, over the 2 page target. (PDF count)",
+                text_color=AMBER_TEXT)
+        else:
+            self._review_count_resume.configure(
+                text=f"Resume: {_pages_text(resume_pages)} (PDF, limit 2)",
+                text_color=MUTED_TEXT)
+        if cover_pages > 1:
+            self._review_count_cover.configure(
+                text=f"Cover letter is {_pages_text(cover_pages)}, over the 1 page target. (PDF count)",
+                text_color=AMBER_TEXT)
+        else:
+            self._review_count_cover.configure(
+                text=f"Cover letter: {_pages_text(cover_pages)} (PDF, limit 1)",
+                text_color=MUTED_TEXT)
+
+    def _preview_text_widget(self, box):
+        """The tk.Text behind a CTkTextbox. CTkTextbox forbids font
+        options on tags, so formatting tags go to the inner widget,
+        where they render at true point sizes."""
+        return getattr(box, "_textbox", box)
+
+    def _render_formatted_resume(self, box, resume_text, style):
+        """Fill a read-only preview box with the formatted resume:
+        parsed blocks, style fonts, markers stripped."""
+        blocks = parse_structured_resume(resume_text)
+        lines = [(block["text"], block["type"]) for block in blocks]
+        self._fill_formatted_box(box, lines, style)
+
+    def _render_formatted_cover(self, box, cover_text, style):
+        """Fill a read-only preview box with the cover letter as body
+        paragraphs: same style font and size, no header block."""
+        lines = [(para.strip(), "cover") for para in (cover_text or "").split("\n")
+                 if para.strip()]
+        self._fill_formatted_box(box, lines, style)
+
+    def _fill_formatted_box(self, box, lines, style):
+        """Rebuild a preview box from (text, element) lines plus a style.
+        The box content is a rendering; the raw text stays the source
+        of truth and is never changed here."""
+        text_widget = self._preview_text_widget(box)
+        resolved = resolve_style(style)
+        box.configure(state="normal")
+        text_widget.delete("1.0", tk.END)
+        for tag in list(text_widget.tag_names()):
+            if tag.startswith("fmt_"):
+                text_widget.tag_delete(tag)
+        self._configure_preview_tags(text_widget, resolved)
+        for text, element in lines:
+            self._insert_formatted_line(text_widget, text, element)
+        box.configure(state="disabled")
+
+    def _configure_preview_tags(self, text_widget, resolved):
+        """Formatting tags for one preview widget, from a resolved style.
+        Tk rejects fractional point sizes, so preview fonts round to
+        whole points; PDF counts use the exact sizes."""
+        family = resolved["font"]
+        sizes = resolved["sizes"]
+        spacing = style_spacing(resolved["spacing"])
+        header_justify = "center" if resolved["name_align"] == "center" else "left"
+        specs = {
+            "name": (sizes["name"], True, False, INK, header_justify),
+            "tagline": (sizes["tagline"], True, False, INK, header_justify),
+            "contact": (sizes["contact"], False, False, MUTED_TEXT, header_justify),
+            "section": (sizes["section"], True, False, INK, "left"),
+            "job": (sizes["job"], True, False, INK, "left"),
+            "job_meta": (sizes["job_meta"], False, True, MUTED_TEXT, "left"),
+            "bullet": (sizes["body"], False, False, BODY_TEXT, "left"),
+            "paragraph": (sizes["body"], False, False, BODY_TEXT, "left"),
+            "cover": (sizes["body"], False, False, BODY_TEXT, "left"),
+        }
+        for element, (size, bold, italic, color, justify) in specs.items():
+            before, after = spacing["paragraph" if element == "cover" else element]
+            base = {"font": self._preview_font(family, size, bold, italic),
+                    "justify": justify, "spacing1": before, "spacing3": after,
+                    "foreground": color}
+            if element == "bullet":
+                base["lmargin1"] = 18
+                base["lmargin2"] = 18
+            text_widget.tag_config(f"fmt_{element}", **base)
+            bolded = dict(base)
+            bolded["font"] = self._preview_font(family, size, True, italic)
+            text_widget.tag_config(f"fmt_{element}_b", **bolded)
+        text_widget.tag_config("fmt_rule",
+                               font=self._preview_font(family, 8, False, False),
+                               foreground="#999999",
+                               spacing3=spacing["rule"][1])
+
+    def _preview_font(self, family, size, bold, italic):
+        """A tkinter font tuple at whole points. Fractional sizes are
+        rejected by Tk, so 10.5 renders at 11 and 9.5 at 10."""
+        parts = [family, int(size + 0.5)]
+        if bold:
+            parts.append("bold")
+        if italic:
+            parts.append("italic")
+        return tuple(parts)
+
+    def _insert_formatted_line(self, text_widget, text, element):
+        """Insert one rendered line: bold segments in the bold tag, the
+        rest in the element tag. Section headers get a rule line below;
+        bullets get a bullet glyph. Markers are stripped, never shown."""
+        tag = f"fmt_{element}"
+        bold_tag = f"{tag}_b"
+        if element == "bullet":
+            text_widget.insert(tk.END, "\u2022 ", tag)
+        for segment, is_bold in split_bold_runs(text):
+            text_widget.insert(tk.END, segment, bold_tag if is_bold else tag)
+        text_widget.insert(tk.END, "\n", tag)
+        if element == "section":
+            text_widget.insert(tk.END, "\u2500" * 40 + "\n", "fmt_rule")
+
+    def _record_style(self, record):
+        """The saved style for a record, or the default when none was
+        saved or the stored value is unreadable."""
+        raw = (record or {}).get("style_json")
+        if not raw:
+            return resolve_style(None)
+        try:
+            return resolve_style(json.loads(raw))
+        except Exception:
+            return resolve_style(None)
+
+    def _separate_counts_for_selection(self, style):
+        """Resume and cover page counts for the selected application,
+        from the saved files and the given style. Returns (None, None)
+        when the counts cannot be computed, so the export still
+        succeeds without guessed numbers."""
+        try:
+            resume_text = Path(self.current_selected_app["resume_path"]).read_text(encoding="utf-8")
+            cover_path = self.current_selected_app.get("cover_letter_path")
+            cover_text = ""
+            if cover_path and cover_path != "None" and os.path.exists(cover_path):
+                cover_text = Path(cover_path).read_text(encoding="utf-8")
+            return separate_page_counts(resume_text, cover_text, style)
+        except Exception as e:
+            self._log_message(f"Page counts unavailable: {e}", "warning")
+            return (None, None)
+
     def _style_review_button(self, button, text, style, command):
         """Restyle one of the three review buttons for the current state."""
         styles = {
@@ -1883,31 +2268,40 @@ Available upon request. Portfolio of designed solutions and architectural diagra
         box.insert("1.0", text)
         box.configure(state="disabled")
 
-    def _highlight_flags(self, box, doc_text, flags):
-        """Highlight the flagged lines in a review preview. Matches the
-        stored line text against the document lines; falls back to the
-        flagged value. A flag with no matching line still shows its card."""
+    def _highlight_flags(self, box, flags):
+        """Highlight the flagged lines in a formatted preview. The flag
+        line is raw text with markers; strip them, then search the
+        rendered text. Falls back to the flagged value. A flag with no
+        matching line still shows its card, and the miss is logged
+        once, never an error."""
         box.configure(state="normal")
         box.tag_config("flag", background=FLAG_HIGHLIGHT)
-        lines = doc_text.splitlines()
+        rendered = box.get("1.0", tk.END).splitlines()
         for flag in flags:
-            needle = (flag.get("line") or "").strip()
+            needle = strip_preview_markers(flag.get("line") or "")
             if not needle:
                 needle = (flag.get("value") or "").strip()
-            if not needle:
-                continue
-            for index, line in enumerate(lines, start=1):
-                if needle in line:
-                    box.tag_add("flag", f"{index}.0", f"{index}.end")
-                    break
-            else:
+            matched = bool(needle) and self._tag_matching_line(box, rendered, needle)
+            if not matched:
                 value = (flag.get("value") or "").strip()
                 if value and value != needle:
-                    for index, line in enumerate(lines, start=1):
-                        if value in line:
-                            box.tag_add("flag", f"{index}.0", f"{index}.end")
-                            break
+                    matched = self._tag_matching_line(box, rendered, value)
+            if not matched:
+                identity = (flag.get("kind", ""), flag.get("value", ""))
+                if identity not in self._logged_highlight_misses:
+                    self._logged_highlight_misses.add(identity)
+                    self._log_message(
+                        f"Flag highlight: no rendered line matched flag {flag.get('value', '')}",
+                        "warning")
         box.configure(state="disabled")
+
+    def _tag_matching_line(self, box, lines, needle):
+        """Tag the first rendered line containing the needle."""
+        for index, line in enumerate(lines, start=1):
+            if needle in line:
+                box.tag_add("flag", f"{index}.0", f"{index}.end")
+                return True
+        return False
 
     def _review_back_to_job(self):
         """Leave the review for the form, with fields and score intact.
@@ -1959,7 +2353,8 @@ Available upon request. Portfolio of designed solutions and architectural diagra
                 pending["filing_company"],
                 pending["job_description"],
                 pending["match_score"],
-                self.match_data
+                self.match_data,
+                style=self._review_style
             )
             self._log_grounding_run(pending["filing_title"], pending["filing_company"],
                                     pending["match_score"], pending["flags"],
@@ -2004,6 +2399,7 @@ Available upon request. Portfolio of designed solutions and architectural diagra
             pending["flags"] = [{"kind": "error", "value": str(e), "where": "resume",
                                  "line": "",
                                  "source_note": "grounding check failed, needs human review"}]
+        self._logged_highlight_misses = set()
         if pending["flags"] and pending["rounds"] >= 5:
             self._abandon_review()
             messagebox.showinfo("Grounding review",
@@ -2023,7 +2419,7 @@ Available upon request. Portfolio of designed solutions and architectural diagra
 
         ctk.CTkLabel(dialog, text="Tailored Resume", font=self._font_button_small,
                      text_color=INK, anchor="w").pack(padx=15, pady=(15, 5), anchor=tk.W)
-        resume_box = ctk.CTkTextbox(dialog, wrap="word", font=self._font_mono,
+        resume_box = ctk.CTkTextbox(dialog, wrap="word", font=self._font_body,
                                     fg_color=CARD_BG, border_width=1,
                                     border_color=ENTRY_BORDER, corner_radius=8)
         resume_box.pack(padx=15, pady=5, fill=tk.BOTH, expand=True)
@@ -2031,7 +2427,7 @@ Available upon request. Portfolio of designed solutions and architectural diagra
 
         ctk.CTkLabel(dialog, text="Cover Letter", font=self._font_button_small,
                      text_color=INK, anchor="w").pack(padx=15, pady=(15, 5), anchor=tk.W)
-        cover_box = ctk.CTkTextbox(dialog, wrap="word", font=self._font_mono,
+        cover_box = ctk.CTkTextbox(dialog, wrap="word", font=self._font_body,
                                    fg_color=CARD_BG, border_width=1,
                                    border_color=ENTRY_BORDER, corner_radius=8)
         cover_box.pack(padx=15, pady=5, fill=tk.BOTH, expand=True)
@@ -2358,23 +2754,33 @@ Available upon request. Portfolio of designed solutions and architectural diagra
                 self._set_preview_text(self.job_description_text,
                                        f"Error loading job description: {e}")
 
-            # Load resume content
+            # Load resume content, formatted with the saved style
             try:
                 with open(selected_app["resume_path"], "r", encoding="utf-8") as f:
                     resume_content = f.read()
-                self._set_preview_text(self.tailored_resume_text, resume_content)
             except Exception as e:
                 self._set_preview_text(self.tailored_resume_text,
                                        f"Error loading resume: {e}")
+            else:
+                try:
+                    self._render_formatted_resume(self.tailored_resume_text, resume_content,
+                                                  self._record_style(selected_app))
+                except Exception:
+                    self._set_preview_text(self.tailored_resume_text, resume_content)
 
-            # Load cover letter content
+            # Load cover letter content, formatted with the saved style
             try:
                 with open(selected_app["cover_letter_path"], "r", encoding="utf-8") as f:
                     cover_letter_content = f.read()
-                self._set_preview_text(self.cover_letter_text, cover_letter_content)
             except Exception as e:
                 self._set_preview_text(self.cover_letter_text,
                                        f"Error loading cover letter: {e}")
+            else:
+                try:
+                    self._render_formatted_cover(self.cover_letter_text, cover_letter_content,
+                                                 self._record_style(selected_app))
+                except Exception:
+                    self._set_preview_text(self.cover_letter_text, cover_letter_content)
 
             # Enable export, delete, and open folder buttons
             self.export_button.configure(state="normal")
@@ -2440,8 +2846,6 @@ Available upon request. Portfolio of designed solutions and architectural diagra
     def _export_as_pdf(self, job_title, company):
         """Export current tailored documents as styled PDF"""
         try:
-            from resume_formatter import format_resume_file
-
             # Ask user for save location
             file_path = filedialog.asksaveasfilename(
                 defaultextension=".pdf",
@@ -2453,19 +2857,36 @@ Available upon request. Portfolio of designed solutions and architectural diagra
             if not file_path:
                 return
 
-            _, pages = format_resume_file(
+            style = self._record_style(self.current_selected_app)
+            format_resume_file(
                 self.current_selected_app['resume_path'],
                 file_path,
                 fmt="pdf",
                 cover_letter_path=self.current_selected_app.get('cover_letter_path'),
+                style=style,
             )
+            resume_pages, cover_pages = self._separate_counts_for_selection(style)
 
-            if pages and pages > 2:
+            if resume_pages is not None and resume_pages > 2:
                 self._offer_condense_flow(file_path)
+            elif resume_pages is None:
+                messagebox.showinfo("PDF Export",
+                                    f"Documents exported successfully to:\n{file_path}")
             else:
-                msg = f"Documents exported successfully to:\n{file_path}\n\nResume: {pages} page(s)"
+                msg = (f"Documents exported successfully to:\n{file_path}\n\n"
+                       f"Resume: {_pages_text(resume_pages)} (limit 2)\n"
+                       f"Cover letter: {_pages_text(cover_pages)} (limit 1)")
+                if cover_pages > 1:
+                    msg += (f"\n\nCover letter is {_pages_text(cover_pages)}, "
+                            f"over the 1 page target.")
                 messagebox.showinfo("PDF Export", msg)
-            self._log_message(f"PDF exported to: {file_path} ({pages} pages)", "info")
+            if resume_pages is None:
+                self._log_message(f"PDF exported to: {file_path}", "info")
+            else:
+                self._log_message(
+                    f"PDF exported to: {file_path} "
+                    f"(resume {_pages_text(resume_pages)}, "
+                    f"cover letter {_pages_text(cover_pages)})", "info")
 
         except ImportError:
             messagebox.showerror("PDF Export Error", "ReportLab library not found. Please install it with: pip install reportlab")
@@ -2505,8 +2926,6 @@ Available upon request. Portfolio of designed solutions and architectural diagra
     def _export_as_word(self, job_title, company):
         """Export current tailored documents as styled Word document"""
         try:
-            from resume_formatter import format_resume_file
-
             # Ask user for save location
             file_path = filedialog.asksaveasfilename(
                 defaultextension=".docx",
@@ -2518,14 +2937,21 @@ Available upon request. Portfolio of designed solutions and architectural diagra
             if not file_path:
                 return
 
+            style = self._record_style(self.current_selected_app)
             format_resume_file(
                 self.current_selected_app['resume_path'],
                 file_path,
                 fmt="docx",
                 cover_letter_path=self.current_selected_app.get('cover_letter_path'),
+                style=style,
             )
 
-            messagebox.showinfo("Word Export", f"Documents exported successfully to:\n{file_path}")
+            msg = f"Documents exported successfully to:\n{file_path}"
+            _, cover_pages = self._separate_counts_for_selection(style)
+            if cover_pages is not None and cover_pages > 1:
+                msg += (f"\n\nCover letter is {_pages_text(cover_pages)}, "
+                        f"over the 1 page target. (PDF count)")
+            messagebox.showinfo("Word Export", msg)
             self._log_message(f"Word document exported to: {file_path}", "info")
 
         except ImportError:
@@ -2690,8 +3116,12 @@ COVER LETTER
         except Exception as e:
             messagebox.showerror("Open Folder", f"Could not open the folder: {e}")
             self._log_message(f"Open folder error: {e}", "error")
-    def save_outputs(self, tailored_resume, cover_letter, job_title, company, job_description, match_score=0, match_summary=None):
-        """Save tailored documents to an Applied folder and show where they are"""
+    def save_outputs(self, tailored_resume, cover_letter, job_title, company, job_description, match_score=0, match_summary=None, style=None):
+        """Save tailored documents to an Applied folder and show where they are.
+
+        The style record saves with the application and is honored by
+        PDF and Word exports. The saved text files are unchanged by
+        style: raw structured text, as always."""
         try:
             # Create timestamp
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -2725,7 +3155,8 @@ COVER LETTER
                 cover_letter_path=str(cover_letter_path),
                 job_description_path=str(job_description_path),
                 match_score=match_score,
-                match_summary=json.dumps(match_summary) if match_summary else None
+                match_summary=json.dumps(match_summary) if match_summary else None,
+                style_json=json.dumps(style) if style else None
             )
 
             # SHOW USER WHERE FILES ARE SAVED (Fix #2)
@@ -4216,7 +4647,6 @@ Format your response exactly as follows:
 
         def on_apply():
             from condense import apply_condense_options
-            from resume_formatter import format_resume_file
 
             selected = [opt for var, opt in check_vars if var.get()]
             if not selected:
@@ -4229,18 +4659,29 @@ Format your response exactly as follows:
                 # Save revised text back so the source of truth updates
                 with open(self.current_selected_app['resume_path'], 'w', encoding='utf-8') as f:
                     f.write(revised)
-                _, pages = format_resume_file(
+                style = self._record_style(self.current_selected_app)
+                format_resume_file(
                     self.current_selected_app['resume_path'],
                     file_path,
                     fmt="pdf",
                     cover_letter_path=self.current_selected_app.get('cover_letter_path'),
+                    style=style,
                 )
+                resume_pages, cover_pages = self._separate_counts_for_selection(style)
                 dialog.destroy()
-                msg = f"Condensed resume exported to:\n{file_path}\n\nResume: {pages} page(s)"
-                if pages and pages > 2:
-                    msg += "\n\nStill over 2 pages. You can run condense again."
+                if resume_pages is None:
+                    msg = f"Condensed resume exported to:\n{file_path}"
+                    log_suffix = "page count unavailable"
+                else:
+                    msg = (f"Condensed resume exported to:\n{file_path}\n\n"
+                           f"Resume: {_pages_text(resume_pages)} (limit 2)\n"
+                           f"Cover letter: {_pages_text(cover_pages)} (limit 1)")
+                    if resume_pages > 2:
+                        msg += "\n\nStill over 2 pages. You can run condense again."
+                    log_suffix = (f"resume {_pages_text(resume_pages)}, "
+                                  f"cover letter {_pages_text(cover_pages)}")
                 messagebox.showinfo("Condense Complete", msg)
-                self._log_message(f"Condense applied ({len(selected)} options), now {pages} pages", "info")
+                self._log_message(f"Condense applied ({len(selected)} options), now {log_suffix}", "info")
             except Exception as e:
                 dialog.configure(cursor="")
                 messagebox.showerror("Condense Error", f"Failed to apply: {e}")

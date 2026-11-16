@@ -44,6 +44,7 @@ class DatabaseManager:
                             job_description_path TEXT,
                             match_score INTEGER DEFAULT 0,
                             match_summary TEXT,
+                            style_json TEXT,
                             status TEXT DEFAULT 'pending',
                             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -82,6 +83,7 @@ class DatabaseManager:
                             job_description_path TEXT,
                             match_score INTEGER DEFAULT 0,
                             match_summary TEXT,
+                            style_json TEXT,
                             status TEXT DEFAULT 'pending',
                             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -105,23 +107,31 @@ class DatabaseManager:
                         job_description_path TEXT,
                         match_score INTEGER DEFAULT 0,
                         match_summary TEXT,
+                        style_json TEXT,
                         status TEXT DEFAULT 'pending',
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                 ''')
-            
+
+            # Style column for records saved before it existed. Existing
+            # rows keep NULL, which reads as the default style.
+            cursor = conn.execute("PRAGMA table_info(applications)")
+            columns = [info[1] for info in cursor.fetchall()]
+            if 'style_json' not in columns:
+                conn.execute('ALTER TABLE applications ADD COLUMN style_json TEXT')
+
             conn.execute(RESUMES_TABLE_SQL)
             
             conn.commit()
     
-    def add_application(self, job_title, company_name, job_url, resume_path, cover_letter_path, job_description_path=None, match_score=0, match_summary=None):
+    def add_application(self, job_title, company_name, job_url, resume_path, cover_letter_path, job_description_path=None, match_score=0, match_summary=None, style_json=None):
         """Add a new job application"""
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.execute('''
-                INSERT INTO applications (job_title, company_name, job_url, resume_path, cover_letter_path, job_description_path, match_score, match_summary)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (job_title, company_name, job_url, resume_path, cover_letter_path, job_description_path, match_score, match_summary))
+                INSERT INTO applications (job_title, company_name, job_url, resume_path, cover_letter_path, job_description_path, match_score, match_summary, style_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (job_title, company_name, job_url, resume_path, cover_letter_path, job_description_path, match_score, match_summary, style_json))
             
             conn.commit()
             return cursor.lastrowid
